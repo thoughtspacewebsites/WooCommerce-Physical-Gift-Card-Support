@@ -60,9 +60,16 @@ class WPGCS_Woocommerce_Overrides {
                     //We found a gift card, lets get the card number from meta data and add this balance to our DB
                     $card_number = $item->get_meta('gift_card_code');
 
+                    //Website gift card purchases have no card code at purchase time (they're
+                    //assigned manually later). Skipping them here avoids creating/accumulating a
+                    //blank-numbered card that shows up as "NaN" in the POS. (issue #48)
+                    if(empty($card_number)){
+                        continue;
+                    }
+
                     //Now we need to get the amount of the gift card
                     $amount = $item->get_total();
-                    
+
                     //Finally we can add the amount to the gift card
                     $this->dependencies['gift_cards']->add_balance($card_number, $amount);
                     
