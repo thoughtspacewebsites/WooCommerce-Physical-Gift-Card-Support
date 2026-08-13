@@ -125,15 +125,27 @@ class WPGCS_Woocommerce_Overrides {
         $total_refunded = round( (float) $order->get_total_refunded(), 2 );
         $order_total = round( (float) $order->get_total(), 2 );
 
+        //A $0 order (fully comped) has nothing to claw back - 0 >= 0 would otherwise read as
+        //"fully refunded" and trigger a pointless clawback attempt.
+        if( $order_total <= 0 ){
+            return;
+        }
+
         if( $total_refunded < ($order_total - 0.005) ){
             //Can't safely claw back without risking zeroing a card the customer still
             //legitimately holds - flag it for a human instead of guessing or staying silent.
-            foreach($gift_card_items as $gc){
-                $order->add_order_note( sprintf(
-                    'Refund #%d processed; order not yet fully refunded. Gift card %s balance was NOT auto-adjusted - manual review needed if this refund was meant to cover the gift card. (issue #49)',
-                    $refund_id,
-                    $gc['card_number']
-                ) );
+            //Only write this once per order - repeated partial refunds building toward a full
+            //refund shouldn't spam a fresh note on every single one.
+            if( ! $order->get_meta('_gc_partial_refund_flagged') ){
+                foreach($gift_card_items as $gc){
+                    $order->add_order_note( sprintf(
+                        'Refund #%d processed; order not yet fully refunded. Gift card %s balance was NOT auto-adjusted - manual review needed if this refund was meant to cover the gift card. (issue #49)',
+                        $refund_id,
+                        $gc['card_number']
+                    ) );
+                }
+                $order->update_meta_data( '_gc_partial_refund_flagged', true );
+                $order->save();
             }
             return;
         }
