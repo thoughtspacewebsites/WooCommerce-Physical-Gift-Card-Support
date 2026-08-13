@@ -85,48 +85,64 @@ class WPGCS_Woocommerce_Overrides {
     }
 
     public function revert_card_balance($order_id, $refund_id){
-        if( get_post_meta( $refund_id, '_reverted_gc_balance', true ) ) {
-            return;
-        }
-
+        //Fetch fresh, not a possibly-stale object from earlier in this request - we need
+        //get_total_refunded() to reflect the refund that just fired.
         $order = wc_get_order($order_id);
-        $refund = wc_get_order($refund_id);
-        if( ! $order || ! $refund ){
+        if( ! $order ){
             return;
         }
 
-        //Walk the items actually covered by THIS refund, not the whole order - a partial
-        //refund that doesn't touch the gift card line item should leave the card alone.
-        $refund_items = $refund->get_items();
-        foreach($refund_items as $refund_item){
-            $original_item_id = $refund_item->get_meta('_refunded_item_id');
-            $original_item = $original_item_id ? $order->get_item($original_item_id) : false;
-            if( ! $original_item ){
-                continue;
-            }
+        if( $order->get_meta('_gc_reversed') ){
+            return;
+        }
 
-            $product = $original_item->get_product();
+        $gift_card_items = array();
+        foreach($order->get_items() as $item){
+            $product = $item->get_product();
             if( ! $product || $product->get_slug() != "gift-card" ){
                 continue;
             }
 
-            //Same card-code meta the purchase side reads, on the ORIGINAL order item -
-            //that's the one guaranteed to carry it (issue #48's blank-code guard applies here too)
-            $card_number = $original_item->get_meta('gift_card_code');
+            //Same card-code meta the purchase side reads (issue #48's blank-code guard applies here too)
+            $card_number = $item->get_meta('gift_card_code');
             if(empty($card_number)){
                 continue;
             }
 
-            //Refund line item totals are stored negative
-            $refunded_amount = abs( floatval( $refund_item->get_total() ) );
-            if($refunded_amount <= 0){
-                continue;
-            }
-
-            $this->dependencies['gift_cards']->subtract_balance($card_number, $refunded_amount);
+            $gift_card_items[] = array( 'item' => $item, 'card_number' => $card_number );
         }
 
-        $refund->update_meta_data( '_reverted_gc_balance', true );
-        $refund->save();
+        if( empty($gift_card_items) ){
+            return;
+        }
+
+        //The POS refund endpoint (REST_pos_refund) creates a lump-sum refund with no
+        //line_items - there is no per-product attribution to read, so we can't tell which
+        //line a given refund dollar amount was "for." Only claw back once the ORDER is fully
+        //refunded, when it's unambiguous that every line (including the gift card) was covered.
+        //Round to cents first - float drift from tax/rounding could make a genuine full
+        //refund read as "partial" and silently skip the clawback.
+        $total_refunded = round( (float) $order->get_total_refunded(), 2 );
+        $order_total = round( (float) $order->get_total(), 2 );
+
+        if( $total_refunded < ($order_total - 0.005) ){
+            //Can't safely claw back without risking zeroing a card the customer still
+            //legitimately holds - flag it for a human instead of guessing or staying silent.
+            foreach($gift_card_items as $gc){
+                $order->add_order_note( sprintf(
+                    'Refund #%d processed; order not yet fully refunded. Gift card %s balance was NOT auto-adjusted - manual review needed if this refund was meant to cover the gift card. (issue #49)',
+                    $refund_id,
+                    $gc['card_number']
+                ) );
+            }
+            return;
+        }
+
+        foreach($gift_card_items as $gc){
+            $this->dependencies['gift_cards']->subtract_balance( $gc['card_number'], $gc['item']->get_total() );
+        }
+
+        $order->update_meta_data( '_gc_reversed', true );
+        $order->save();
     }
 }
