@@ -43,6 +43,9 @@ class WPGCS_Woocommerce_Overrides {
         //When order is paid, we need to update the gift card balance
         add_action('woocommerce_order_status_processing', array(&$this, 'update_card_balance'), 10, 1);
 
+        //When an order gets refunded, claw back any gift-card balance it loaded (issue #49)
+        add_action('woocommerce_order_refunded', array(&$this, 'revert_card_balance'), 10, 2);
+
     }
     
     
@@ -79,5 +82,51 @@ class WPGCS_Woocommerce_Overrides {
             $order->update_meta_data( '_updated_gc_balance', true );
             $order->save();
         }
+    }
+
+    public function revert_card_balance($order_id, $refund_id){
+        if( get_post_meta( $refund_id, '_reverted_gc_balance', true ) ) {
+            return;
+        }
+
+        $order = wc_get_order($order_id);
+        $refund = wc_get_order($refund_id);
+        if( ! $order || ! $refund ){
+            return;
+        }
+
+        //Walk the items actually covered by THIS refund, not the whole order - a partial
+        //refund that doesn't touch the gift card line item should leave the card alone.
+        $refund_items = $refund->get_items();
+        foreach($refund_items as $refund_item){
+            $original_item_id = $refund_item->get_meta('_refunded_item_id');
+            $original_item = $original_item_id ? $order->get_item($original_item_id) : false;
+            if( ! $original_item ){
+                continue;
+            }
+
+            $product = $original_item->get_product();
+            if( ! $product || $product->get_slug() != "gift-card" ){
+                continue;
+            }
+
+            //Same card-code meta the purchase side reads, on the ORIGINAL order item -
+            //that's the one guaranteed to carry it (issue #48's blank-code guard applies here too)
+            $card_number = $original_item->get_meta('gift_card_code');
+            if(empty($card_number)){
+                continue;
+            }
+
+            //Refund line item totals are stored negative
+            $refunded_amount = abs( floatval( $refund_item->get_total() ) );
+            if($refunded_amount <= 0){
+                continue;
+            }
+
+            $this->dependencies['gift_cards']->subtract_balance($card_number, $refunded_amount);
+        }
+
+        $refund->update_meta_data( '_reverted_gc_balance', true );
+        $refund->save();
     }
 }

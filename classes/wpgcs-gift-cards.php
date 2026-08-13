@@ -73,6 +73,25 @@ class WPGCS_Gift_Cards  {
         
     }
 
+    public function subtract_balance($card_number, $amount){
+        global $wpdb;
+        $table_name = $wpdb->prefix . 'wpgcs_gift_cards';
+        $current_balance = $wpdb->get_var( $wpdb->prepare( "SELECT amount FROM $table_name WHERE gift_card_number = %s", $card_number ) );
+
+        if($current_balance === null){
+            //Nothing to claw back, card doesn't exist
+            return false;
+        }
+
+        $new_balance = max(0, floatval($current_balance) - floatval($amount));
+
+        //Note: total_amount_loaded and last_reload_date are purchase/reload audit fields,
+        //not touched here - a refund clawback isn't a reload.
+        return $wpdb->update( $table_name, array(
+            'amount' => $new_balance
+        ), array( 'gift_card_number' => $card_number ) );
+    }
+
     public function REST_get_cards(WP_REST_Request $request){
         global $wpdb;
         $params = $request->get_params();
