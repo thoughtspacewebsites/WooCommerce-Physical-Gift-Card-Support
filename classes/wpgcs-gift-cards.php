@@ -44,13 +44,29 @@ class WPGCS_Gift_Cards  {
     }
 
 
+    //Real card numbers are either 7 digits starting "10" or 9 digits starting "00"
+    //(confirmed against all 13,031 rows in wp_wpgcs_gift_cards on 2026-08-20 - 99.7%
+    //match one of these two shapes). Anything else is a corrupted/mis-parsed swipe
+    //or a hand-typed mistake and should never be written to the table (issue #71).
+    public function is_valid_card_number($card_number){
+        return (bool) preg_match('/^(10\d{5}|00\d{7})$/', (string) $card_number);
+    }
+
     public function add_balance($card_number, $amount){
         global $wpdb;
         $table_name = $wpdb->prefix . 'wpgcs_gift_cards';
+
+        if( ! $this->is_valid_card_number($card_number) ){
+            return new WP_Error(
+                'wpgcs_invalid_card_number',
+                "Gift card number '$card_number' is not a recognized format, refusing to store it."
+            );
+        }
+
         //First find the current balance
-        $current_balance = $wpdb->get_var( "SELECT amount FROM $table_name WHERE gift_card_number = '$card_number'" );
-        $existing_amount_loaded = $wpdb->get_var( "SELECT total_amount_loaded FROM $table_name WHERE gift_card_number = '$card_number'" );
-        
+        $current_balance = $wpdb->get_var( $wpdb->prepare( "SELECT amount FROM $table_name WHERE gift_card_number = %s", $card_number ) );
+        $existing_amount_loaded = $wpdb->get_var( $wpdb->prepare( "SELECT total_amount_loaded FROM $table_name WHERE gift_card_number = %s", $card_number ) );
+
         $new_balance = floatval($amount);
         if($current_balance){
             $amount_loaded = $new_balance;

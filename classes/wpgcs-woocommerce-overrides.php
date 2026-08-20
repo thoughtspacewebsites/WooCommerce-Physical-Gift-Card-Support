@@ -71,8 +71,20 @@ class WPGCS_Woocommerce_Overrides {
                     $amount = $item->get_total();
 
                     //Finally we can add the amount to the gift card
-                    $this->dependencies['gift_cards']->add_balance($card_number, $amount);
-                    
+                    $result = $this->dependencies['gift_cards']->add_balance($card_number, $amount);
+
+                    //add_balance() rejects unrecognized card number formats (issue #71) -
+                    //make sure that rejection is actually visible instead of the order
+                    //silently getting marked "handled" with no balance ever added.
+                    if( is_wp_error($result) ){
+                        $order->add_order_note( sprintf(
+                            'Gift card balance NOT added - %s (order item #%d, card number: %s)',
+                            $result->get_error_message(),
+                            $item->get_id(),
+                            $card_number
+                        ) );
+                    }
+
                 }
             }
             
