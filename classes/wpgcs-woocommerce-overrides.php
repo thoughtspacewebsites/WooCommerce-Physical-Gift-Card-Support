@@ -48,9 +48,18 @@ class WPGCS_Woocommerce_Overrides {
     
 
     public function update_card_balance($order_id){
-        if( ! get_post_meta( $order_id, '_updated_gc_balance', true ) ) {
+        $order = wc_get_order($order_id);
+        if( ! $order ){
+            return;
+        }
+
+        //Read the guard through the order object rather than the postmeta table. The matching
+        //write below goes through CRUD ($order->update_meta_data), so under HPOS it lands in
+        //whichever store is authoritative. Once the compatibility sync is switched off,
+        //wp_postmeta is no longer backfilled and a raw get_post_meta() would always come back
+        //empty - which would re-credit the same gift card on every transition to 'processing'.
+        if( ! $order->get_meta('_updated_gc_balance') ) {
             //Start by finding all the products on this order and checking if one is a gift card
-            $order = wc_get_order($order_id);
             $order_items = $order->get_items();
             foreach($order_items as $item){
                 $product = $item->get_product();
