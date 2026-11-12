@@ -68,7 +68,10 @@ class WPGCS_Gift_Cards  {
         $existing_amount_loaded = $wpdb->get_var( $wpdb->prepare( "SELECT total_amount_loaded FROM $table_name WHERE gift_card_number = %s", $card_number ) );
 
         $new_balance = floatval($amount);
-        if($current_balance){
+        // Use null-check, not truthiness: a fully-spent card has amount '0.00', which is
+        // falsy, so the old test took the INSERT branch and created a SECOND row for a
+        // card that already existed.
+        if( null !== $current_balance ){
             $amount_loaded = $new_balance;
             $new_balance += floatval($current_balance);
             return $wpdb->update( $table_name, array( 
@@ -139,7 +142,11 @@ class WPGCS_Gift_Cards  {
         if(!$params['id']){
             return new WP_Error('missing_params', 'Please specify a gift card id / number to look up');
         }
-        $existing_cards  = $wpdb->get_results($wpdb->prepare('select * from '.$wpdb->prefix.'wpgcs_gift_cards where gift_card_number = %d', $params['id']));
+        $existing_cards  = $wpdb->get_results($wpdb->prepare(
+            'select * from '.$wpdb->prefix.'wpgcs_gift_cards'
+            .' where TRIM(LEADING "0" FROM TRIM(gift_card_number)) = %s',
+            ltrim(trim((string) $params['id']), '0')
+        ));
 
         if(!$existing_cards || !count($existing_cards)){
             return false;
@@ -162,7 +169,11 @@ class WPGCS_Gift_Cards  {
             return new WP_Error('wrong_format', 'Specified amount is not a number');
         }
 
-        $existing_cards  = $wpdb->get_results($wpdb->prepare('select * from '.$wpdb->prefix.'wpgcs_gift_cards where gift_card_number = %d', $params['id']));
+        $existing_cards  = $wpdb->get_results($wpdb->prepare(
+            'select * from '.$wpdb->prefix.'wpgcs_gift_cards'
+            .' where TRIM(LEADING "0" FROM TRIM(gift_card_number)) = %s',
+            ltrim(trim((string) $params['id']), '0')
+        ));
 
         $card_result = false;
         if(!$existing_cards || !count($existing_cards)){
@@ -187,8 +198,22 @@ class WPGCS_Gift_Cards  {
             ));
         }
 
-        return $card_result === false ? false : true;
-        
+        // $wpdb->update() returns the number of rows CHANGED, so 0 means "matched
+        // nothing" — and 0 === false is false, so the old `=== false ? false : true`
+        // returned TRUE for a write that did nothing. Activation then reported success,
+        // the slip printed, and no card was stored: exactly the symptom in #71 ("card
+        // appears to activate normally, but says not found when used as payment").
+        if ( false === $card_result ) {
+            return new WP_Error( 'wpgcs_write_failed', 'Database error while storing the gift card.' );
+        }
+        if ( 0 === $card_result ) {
+            return new WP_Error(
+                'wpgcs_nothing_written',
+                'Gift card was not stored - the update matched no rows. Do not hand out this card; re-scan and try again.'
+            );
+        }
+        return true;
+
     }
 
 
@@ -201,7 +226,11 @@ class WPGCS_Gift_Cards  {
             return new WP_Error('missing_params', 'Please specify a gift card ID / number to delete');
         }
 
-        $existing_cards  = $wpdb->get_results($wpdb->prepare('select * from '.$wpdb->prefix.'wpgcs_gift_cards where gift_card_number = %d', $params['id']));
+        $existing_cards  = $wpdb->get_results($wpdb->prepare(
+            'select * from '.$wpdb->prefix.'wpgcs_gift_cards'
+            .' where TRIM(LEADING "0" FROM TRIM(gift_card_number)) = %s',
+            ltrim(trim((string) $params['id']), '0')
+        ));
 
         if(!$existing_cards || !count($existing_cards)){
             return new WP_Error('card_not_found', 'Card not found');
