@@ -43,6 +43,9 @@ class WPGCS_Woocommerce_Overrides {
         //When order is paid, we need to update the gift card balance
         add_action('woocommerce_order_status_processing', array(&$this, 'update_card_balance'), 10, 1);
 
+        //When an order gets refunded, claw back any gift-card balance it loaded (issue #49)
+        add_action('woocommerce_order_refunded', array(&$this, 'revert_card_balance'), 10, 2);
+
     }
     
     
@@ -100,5 +103,79 @@ class WPGCS_Woocommerce_Overrides {
             $order->update_meta_data( '_updated_gc_balance', true );
             $order->save();
         }
+    }
+
+    public function revert_card_balance($order_id, $refund_id){
+        //Fetch fresh, not a possibly-stale object from earlier in this request - we need
+        //get_total_refunded() to reflect the refund that just fired.
+        $order = wc_get_order($order_id);
+        if( ! $order ){
+            return;
+        }
+
+        if( $order->get_meta('_gc_reversed') ){
+            return;
+        }
+
+        $gift_card_items = array();
+        foreach($order->get_items() as $item){
+            $product = $item->get_product();
+            if( ! $product || $product->get_slug() != "gift-card" ){
+                continue;
+            }
+
+            //Same card-code meta the purchase side reads (issue #48's blank-code guard applies here too)
+            $card_number = $item->get_meta('gift_card_code');
+            if(empty($card_number)){
+                continue;
+            }
+
+            $gift_card_items[] = array( 'item' => $item, 'card_number' => $card_number );
+        }
+
+        if( empty($gift_card_items) ){
+            return;
+        }
+
+        //The POS refund endpoint (REST_pos_refund) creates a lump-sum refund with no
+        //line_items - there is no per-product attribution to read, so we can't tell which
+        //line a given refund dollar amount was "for." Only claw back once the ORDER is fully
+        //refunded, when it's unambiguous that every line (including the gift card) was covered.
+        //Round to cents first - float drift from tax/rounding could make a genuine full
+        //refund read as "partial" and silently skip the clawback.
+        $total_refunded = round( (float) $order->get_total_refunded(), 2 );
+        $order_total = round( (float) $order->get_total(), 2 );
+
+        //A $0 order (fully comped) has nothing to claw back - 0 >= 0 would otherwise read as
+        //"fully refunded" and trigger a pointless clawback attempt.
+        if( $order_total <= 0 ){
+            return;
+        }
+
+        if( $total_refunded < ($order_total - 0.005) ){
+            //Can't safely claw back without risking zeroing a card the customer still
+            //legitimately holds - flag it for a human instead of guessing or staying silent.
+            //Only write this once per order - repeated partial refunds building toward a full
+            //refund shouldn't spam a fresh note on every single one.
+            if( ! $order->get_meta('_gc_partial_refund_flagged') ){
+                foreach($gift_card_items as $gc){
+                    $order->add_order_note( sprintf(
+                        'Refund #%d processed; order not yet fully refunded. Gift card %s balance was NOT auto-adjusted - manual review needed if this refund was meant to cover the gift card. (issue #49)',
+                        $refund_id,
+                        $gc['card_number']
+                    ) );
+                }
+                $order->update_meta_data( '_gc_partial_refund_flagged', true );
+                $order->save();
+            }
+            return;
+        }
+
+        foreach($gift_card_items as $gc){
+            $this->dependencies['gift_cards']->subtract_balance( $gc['card_number'], $gc['item']->get_total() );
+        }
+
+        $order->update_meta_data( '_gc_reversed', true );
+        $order->save();
     }
 }
